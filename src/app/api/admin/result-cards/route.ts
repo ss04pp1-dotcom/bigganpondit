@@ -18,6 +18,7 @@ import {
   getSubjectTeachersMap,
   getStudentMonthlyComments,
 } from "@/lib/results/reports";
+import { calculateRanking, computeFinalGpa } from "@/lib/results/engine";
 import { gradeFromPercentage } from "@/lib/constants";
 
 // ---------------------------------------------------------------- helpers
@@ -134,6 +135,9 @@ export async function GET(req: Request) {
     const byStudent = new Map<number, Map<number, { name: string; isFourth: boolean; total: number; obtained: number }>>();
     const classHighestBySubject = new Map<number, number>();
     const annualPosition = new Map<number, number>();
+    let annualTopStudent:
+      | { totalMarks: number; totalObtained: number; grade: string; gpa: number }
+      | undefined = undefined;
 
     if (mode === "ANNUAL" && classId) {
       const annualRows = (
@@ -180,25 +184,44 @@ export async function GET(req: Request) {
         if (obtained > cur) classHighestBySubject.set(r.subject_id, obtained);
       }
 
-      // annual ranking across the whole class (percentage desc, obtained desc, roll asc)
-      const rankInput = students.map((s) => {
-        const subjMap = byStudent.get(s.id);
-        let total = 0;
-        let obtained = 0;
-        if (subjMap) {
+      // annual ranking across the whole class (GPA desc, obtained desc, percentage desc, roll asc)
+      const rankInput = students
+        .filter((s) => (byStudent.get(s.id)?.size ?? 0) > 0)
+        .map((s) => {
+          const subjMap = byStudent.get(s.id)!;
+          let total = 0;
+          let obtained = 0;
+          const gpaInputs: { gpa: number; isFourth: boolean }[] = [];
           for (const v of subjMap.values()) {
             total += v.total;
             obtained += v.obtained;
+            const spct = v.total > 0 ? (v.obtained / v.total) * 100 : 0;
+            gpaInputs.push({ gpa: gradeFromPercentage(spct).gpa, isFourth: v.isFourth });
           }
-        }
-        return { id: s.id, roll: s.roll, total, obtained, pct: total > 0 ? obtained / total : 0 };
-      });
-      const rankOrder = [...rankInput].sort((a, b) => {
-        if (b.pct !== a.pct) return b.pct - a.pct;
-        if (b.obtained !== a.obtained) return b.obtained - a.obtained;
-        return a.roll - b.roll;
-      });
-      rankOrder.forEach((r, idx) => annualPosition.set(r.id, idx + 1));
+          const pct = total > 0 ? (obtained / total) * 100 : 0;
+          const official = computeFinalGpa(gpaInputs, pct);
+          return {
+            studentId: s.id,
+            roll: s.roll,
+            name: s.name,
+            totalMarks: total,
+            totalObtained: obtained,
+            percentage: pct,
+            gpa: official.gpa,
+            grade: official.grade,
+          };
+        });
+      const rankOrder = calculateRanking(rankInput);
+      rankOrder.forEach((r) => annualPosition.set(r.studentId, r.position));
+      if (rankOrder.length > 0) {
+        const top = rankOrder[0];
+        annualTopStudent = {
+          totalMarks: top.totalMarks,
+          totalObtained: top.totalObtained,
+          grade: top.grade,
+          gpa: top.gpa,
+        };
+      }
     }
 
     for (const st of studentsToProcess) {
@@ -371,8 +394,16 @@ export async function GET(req: Request) {
 
         const totalMarksSum = officialSubjects.reduce((acc, s) => acc + s.totalMarks, 0);
         const obtainedSum = officialSubjects.reduce((acc, s) => acc + s.obtained, 0);
-        const overallGpa = rep?.annual.overall.gpa ?? 0;
-        const overallGrade = rep?.annual.overall.grade ?? "—";
+        const annualPct = totalMarksSum > 0 ? (obtainedSum / totalMarksSum) * 100 : 0;
+        const officialAnnual =
+          officialSubjects.length > 0
+            ? computeFinalGpa(
+                officialSubjects.map((s) => ({ gpa: s.gpa, isFourth: s.isFourth })),
+                annualPct
+              )
+            : { gpa: rep?.annual.overall.gpa ?? 0, grade: rep?.annual.overall.grade ?? "—" };
+        const overallGpa = officialAnnual.gpa;
+        const overallGrade = officialAnnual.grade;
         const isAnnualFailed = officialSubjects.some((s) => s.grade === "F" && !s.isFourth) || overallGrade === "F";
 
         cards.push({
@@ -396,6 +427,7 @@ export async function GET(req: Request) {
           // যদি ফেল করে তবে রেজাল্ট কার্ডে কোনো অবস্থান দেখাবে না, শুধু "-" দেখাবে
           position: isAnnualFailed ? "-" : banglaOrdinal(annualPosition.get(st.id)),
           fine: "০০/-",
+          topStudent: annualTopStudent,
           // No canned comments on official annual cards (see monthly note).
         });
       }

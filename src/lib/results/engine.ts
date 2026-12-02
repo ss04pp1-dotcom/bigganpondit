@@ -97,8 +97,9 @@ export function decorateExamRow(row: ExamRowForDisplay, highestMarks: { obtained
 }
 
 // ------------------------------------------------------------------
-// Ranking — priority: percentage, total obtained, GPA, roll (asc).
-// Used for merit list, monthly position, class summaries.
+// Ranking — priority: GPA (point) desc, total obtained marks desc,
+// percentage desc, roll (asc).
+// Used for merit list, monthly position, model test, annual & class summaries.
 // ------------------------------------------------------------------
 export interface RankEntry {
   studentId: number;
@@ -115,9 +116,11 @@ export interface RankedEntry extends RankEntry {
 
 export function calculateRanking<T extends RankEntry>(entries: T[]): (T & { position: number })[] {
   const sorted = [...entries].sort((a, b) => {
+    const gpaDiff = Math.round(b.gpa * 100) - Math.round(a.gpa * 100);
+    if (gpaDiff !== 0) return gpaDiff;
+    const obtainedDiff = Math.round(b.totalObtained * 100) - Math.round(a.totalObtained * 100);
+    if (obtainedDiff !== 0) return obtainedDiff;
     if (b.percentage !== a.percentage) return b.percentage - a.percentage;
-    if (b.totalObtained !== a.totalObtained) return b.totalObtained - a.totalObtained;
-    if (b.gpa !== a.gpa) return b.gpa - a.gpa;
     return a.roll - b.roll;
   });
   return sorted.map((e, i) => ({ ...e, position: i + 1 }));
